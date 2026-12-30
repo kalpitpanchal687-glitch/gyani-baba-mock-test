@@ -528,6 +528,6 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.0.3"
+        fun getAppVersion(): String = "1.0.4"
     }
 }

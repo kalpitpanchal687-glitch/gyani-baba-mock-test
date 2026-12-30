@@ -71,8 +71,8 @@ object PdfTextExtractor {
                         break
                     }
                     if (len == maxLen && ranges.any { it.byteLen == len && code in it.min..it.max }) {
-                        // Mapped code fell into a valid codespace range but wasn't listed in bfchar/bfrange
-                        if (code in 0x20..0x7E) sb.append(code.toChar())
+                        // For 2-byte Identity-H CIDFonts, unmapped GIDs are internal font glyph IDs, NOT ASCII!
+                        if (maxLen == 1 && code in 0x20..0x7E) sb.append(code.toChar())
                         else if (code in 0x0A80..0x0AFF) sb.append(code.toChar())
                         i += len
                         matched = true
@@ -80,11 +80,14 @@ object PdfTextExtractor {
                     }
                 }
                 if (!matched) {
-                    val b = bytes[i].toInt() and 0xFF
-                    if (b == 0x09 || b == 0x0A || b == 0x0D || b in 0x20..0x7E) {
-                        sb.append(b.toChar())
+                    val step = if (maxLen >= 2 && i + 1 < bytes.size) 2 else 1
+                    if (step == 1) {
+                        val b = bytes[i].toInt() and 0xFF
+                        if (b == 0x09 || b == 0x0A || b == 0x0D || (maxLen == 1 && b in 0x20..0x7E)) {
+                            sb.append(b.toChar())
+                        }
                     }
-                    i += 1
+                    i += step
                 }
             }
             return sb.toString()
@@ -816,8 +819,8 @@ object PdfTextExtractor {
         val n = content.length
         var activeFont: FontInfo? = null
         var lastName: String? = null
-        var inActualText = false
-        var actualTextDepth = 0
+        val mcStack = ArrayDeque<Boolean>()
+        var pendingActualText = false
         var lastY: Double? = null
         var curY = 0.0
         var curFontSize = 12.0
@@ -856,8 +859,7 @@ object PdfTextExtractor {
                             }
                             if (decoded.isNotEmpty()) {
                                 sb.append(decoded)
-                                inActualText = true
-                                actualTextDepth = 1
+                                pendingActualText = true
                             }
                         } else if (atLit != null) {
                             val (litBytes, _) = readLiteralBytes("($atLit)", 0)
@@ -868,8 +870,7 @@ object PdfTextExtractor {
                             }
                             if (decoded.isNotEmpty()) {
                                 sb.append(decoded)
-                                inActualText = true
-                                actualTextDepth = 1
+                                pendingActualText = true
                             }
                         }
                         i += dictStr.length
@@ -915,19 +916,21 @@ object PdfTextExtractor {
                     i++
                     while (i < n && (content[i].isLetterOrDigit() || content[i] == '*')) i++
                     val op = content.substring(start, i)
+                    val inActualText = mcStack.any { it }
                     when (op) {
-                        "BDC", "BMC" -> {
-                            if (inActualText) actualTextDepth++
+                        "BDC" -> {
+                            mcStack.addLast(pendingActualText)
+                            pendingActualText = false
+                            numStack.clear()
+                        }
+                        "BMC" -> {
+                            mcStack.addLast(false)
+                            pendingActualText = false
                             numStack.clear()
                         }
                         "EMC" -> {
-                            if (inActualText) {
-                                actualTextDepth--
-                                if (actualTextDepth <= 0) {
-                                    inActualText = false
-                                    actualTextDepth = 0
-                                }
-                            }
+                            if (mcStack.isNotEmpty()) mcStack.removeLast()
+                            pendingActualText = false
                             numStack.clear()
                         }
                         "BT" -> {
@@ -938,6 +941,8 @@ object PdfTextExtractor {
                             if (sb.isNotEmpty() && !sb.endsWith('\n')) sb.append('\n')
                             pendingBytes = null
                             pendingArray = null
+                            mcStack.clear()
+                            pendingActualText = false
                             numStack.clear()
                         }
                         "Tf" -> {

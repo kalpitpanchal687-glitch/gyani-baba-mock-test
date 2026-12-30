@@ -131,6 +131,7 @@
     uploadDuration: 10,
     uploadNegMark: null,
     uploadPreviewGroups: null,
+    uploadExpandedGroups: {},
     uploadError: "",
     // Active Exam state
     exam: null, // { testId, folderId, title, questions, answers, currentIndex, remainingSec, totalSec, marksPerQuestion, negativeMarking, rotatedCount }
@@ -943,36 +944,47 @@
           <button class="btn btn-navy btn-block" data-action="parse-upload-text">🔍 પ્રશ્નો ચકાસો અને પ્રિવ્યૂ બનાવો</button>
         </div>
 
-        ${state.uploadPreviewGroups && state.uploadPreviewGroups.length > 0 ? `
+        ${state.uploadPreviewGroups && state.uploadPreviewGroups.length > 0 ? (() => {
+          const totalAllQ = state.uploadPreviewGroups.reduce((a, g) => a + g.questions.length, 0);
+          return `
           <div class="card" style="border-color:var(--gold-400);">
-            <h3 class="test-title">✅ પ્રિવ્યૂ (${state.uploadPreviewGroups.length} ટોપિક ફોલ્ડર)</h3>
+            <h3 class="test-title">✅ પ્રિવ્યૂ (${state.uploadPreviewGroups.length} ટોપિક • ${totalAllQ} પ્રશ્નો)</h3>
             <p style="font-size:12.5px;color:var(--ink-500);margin:0 0 10px;">
-              જો કોઈ પ્રશ્નનો સાચો જવાબ બદલવો હોય તો નીચે લીલા રંગના વિકલ્પ પર ટેપ કરો:
+              પ્રશ્નો જોવા માટે ટોપિક પર ટેપ કરો. સાચો જવાબ બદલવા વિકલ્પ પર ટેપ કરો:
             </p>
-            ${state.uploadPreviewGroups.map((g, gIdx) => `
-              <div style="margin-bottom:14px;">
-                <div class="meta-chip gold" style="font-size:13px;padding:5px 11px;margin-bottom:8px;">
-                  📁 ${esc(g.topicName)} (${g.questions.length} પ્રશ્નો)
-                </div>
-                ${g.questions.map((q, qIdx) => `
-                  <div class="preview-q-item">
-                    <div style="font-weight:700;font-size:13.5px;margin-bottom:5px;">
-                      ${qIdx + 1}. ${esc(q.text)}
-                      ${q.answerMissing ? `<span class="meta-chip red" style="margin-left:4px;">જવાબ ચકાસો</span>` : ""}
-                    </div>
-                    ${q.options.map((opt, oIdx) => `
-                      <div class="preview-opt ${opt.isCorrect ? "ok" : ""}" style="cursor:pointer;" data-action="preview-set-correct" data-gidx="${gIdx}" data-qidx="${qIdx}" data-oidx="${oIdx}">
-                        <strong>${["A", "B", "C", "D"][oIdx]})</strong> ${esc(opt.text)} ${opt.isCorrect ? "✓ (સાચો)" : ""}
+            ${state.uploadPreviewGroups.map((g, gIdx) => {
+              const isOpen = !!state.uploadExpandedGroups[gIdx] || state.uploadPreviewGroups.length === 1;
+              return `
+              <div style="margin-bottom:10px;border:1.5px solid var(--cream-200);border-radius:12px;padding:9px;background:#FFFDF8;">
+                <button class="btn btn-outline btn-sm btn-block" style="justify-content:space-between;background:#FFF7DF;border-color:#F3C45A;color:var(--navy-900);" data-action="toggle-preview-group" data-gidx="${gIdx}">
+                  <span style="text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 ${esc(g.topicName)}</span>
+                  <span style="flex-shrink:0;">${g.questions.length} પ્રશ્નો ${isOpen ? "▲" : "▼"}</span>
+                </button>
+                ${isOpen ? `
+                  <div style="margin-top:8px;">
+                    ${g.questions.map((q, qIdx) => `
+                      <div class="preview-q-item">
+                        <div style="font-weight:700;font-size:13.5px;margin-bottom:5px;">
+                          ${qIdx + 1}. ${esc(q.text)}
+                          ${q.answerMissing ? `<span class="meta-chip red" style="margin-left:4px;">જવાબ ચકાસો</span>` : ""}
+                        </div>
+                        ${q.options.map((opt, oIdx) => `
+                          <div class="preview-opt ${opt.isCorrect ? "ok" : ""}" style="cursor:pointer;" data-action="preview-set-correct" data-gidx="${gIdx}" data-qidx="${qIdx}" data-oidx="${oIdx}">
+                            <strong>${["A", "B", "C", "D"][oIdx]})</strong> ${esc(opt.text)} ${opt.isCorrect ? "✓ (સાચો)" : ""}
+                          </div>
+                        `).join("")}
                       </div>
                     `).join("")}
                   </div>
-                `).join("")}
+                ` : ""}
               </div>
-            `).join("")}
+              `;
+            }).join("")}
 
-            <button class="btn btn-gold btn-block" data-action="save-parsed-groups">💾 બધા ફોલ્ડર &amp; મોક ટેસ્ટ સેવ કરો</button>
+            <button class="btn btn-gold btn-block" data-action="save-parsed-groups">💾 બધા ${state.uploadPreviewGroups.length} ફોલ્ડર &amp; ${totalAllQ} પ્રશ્નો સેવ કરો</button>
           </div>
-        ` : ""}
+          `;
+        })() : ""}
       </main>
       ${renderBottomNav()}
     `;
@@ -1572,6 +1584,7 @@
         state.uploadRawText = window.GYANI_SAMPLE_UPLOAD_TEXT;
         state.uploadFileName = "sample_gujarati_topics.txt";
         state.uploadError = "";
+        state.uploadExpandedGroups = { 0: true };
         state.uploadPreviewGroups = window.GyaniParser.parseTextToTopicGroups(state.uploadRawText, "સર્વનામ");
         showToast("નમૂના પ્રશ્નો લોડ થયા!");
         render();
@@ -1586,13 +1599,21 @@
         const fallbackTopic = (state.uploadTopicOverride || "").trim() || "નવો ટોપિક";
         const parsed = window.GyaniParser.parseTextToTopicGroups(raw, fallbackTopic);
         state.uploadPreviewGroups = parsed;
+        state.uploadExpandedGroups = { 0: true };
         if (parsed.length === 0) {
-          state.uploadError = "પ્રશ્નો ઓળખાયા નથી. દરેક પ્રશ્ન 1., 2. થી અને વિકલ્પ A), B), C), D) થી લખેલા હોવા જોઈએ.";
+          state.uploadError = `લખાણના ${raw.length} અક્ષરો મળ્યા, પણ પ્રશ્નોનું ફોર્મેટ ઓળખાયું નથી. માન્ય ફોર્મેટ: 1. / ૧. / પ્રશ્ન ૧, વિકલ્પ (A)(B)(C)(D) અથવા (અ)(બ)(ક)(ડ) અથવા (ક)(ખ)(ગ)(ઘ), અને ઉત્તર: / જવાબ:. નીચેના ટેક્સ્ટ બોક્સમાં થોડું સ્ક્રોલ કરીને પ્રશ્ન કેવો દેખાય છે તે ચકાસો.`;
         } else {
           state.uploadError = "";
           const totalQ = parsed.reduce((acc, g) => acc + g.questions.length, 0);
           showToast(`${parsed.length} ટોપિક, ${totalQ} પ્રશ્નો તૈયાર!`);
         }
+        render();
+        break;
+      }
+      case "toggle-preview-group": {
+        const gIdx = parseInt(btn.getAttribute("data-gidx"), 10);
+        state.uploadExpandedGroups = state.uploadExpandedGroups || {};
+        state.uploadExpandedGroups[gIdx] = !state.uploadExpandedGroups[gIdx];
         render();
         break;
       }
