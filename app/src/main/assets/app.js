@@ -160,6 +160,15 @@
     uploadExpandedGroups: {},
     uploadError: "",
     uploadInfo: "",
+    uploadIsPdf: false,
+    uploadPdfPageCount: 0,
+    uploadStartPage: 1,
+    uploadEndPage: 5,
+    aiOcrRunning: false,
+    aiOcrStatus: "",
+    pdfViewerPage: 0,
+    pdfViewerDataUrl: "",
+    pdfViewerLoading: false,
     // Active Exam state
     exam: null, // { testId, folderId, title, questions, answers, currentIndex, remainingSec, totalSec, marksPerQuestion, negativeMarking, rotatedCount }
     // Last Result state
@@ -258,6 +267,10 @@
         syncEmbeddedFonts();
       }
       state.uploadFileName = payload.fileName || "uploaded_file";
+      state.uploadIsPdf = !!payload.isPdf;
+      state.uploadPdfPageCount = parseInt(payload.pageCount, 10) || 0;
+      state.uploadStartPage = 1;
+      state.uploadEndPage = state.uploadPdfPageCount > 0 ? Math.min(5, state.uploadPdfPageCount) : 1;
       state.uploadRawText = payload.text;
       state.uploadError = "";
       state.uploadInfo = payload.info || "";
@@ -267,18 +280,64 @@
       state.uploadPreviewGroups = parsed;
       state.uploadExpandedGroups = { 0: true };
       if (parsed.length === 0) {
-        state.uploadInfo = state.uploadInfo || "ફાઇલમાંથી લખાણ સફળતાપૂર્વક લોડ થયું છે! નીચેના ટેક્સ્ટ બોક્સમાં ફોર્મેટ ચકાસીને 'પ્રશ્નો ચકાસો' દબાવો.";
+        state.uploadInfo = state.uploadInfo || "ફાઇલમાંથી લખાણ સફળતાપૂર્વક લોડ થયું છે! 100% સચોટ ગુજરાતી/English માટે ઉપરના '🤖 AI થી 100% સચોટ વાંચો' બટનનો ઉપયોગ કરો.";
       } else {
         const totalQ = parsed.reduce((acc, g) => acc + g.questions.length, 0);
         showToast(`સફળ! ${parsed.length} ટોપિક અને ${totalQ} પ્રશ્નો મળ્યા.`);
       }
     } else {
       state.uploadFileName = payload.fileName || "";
+      state.uploadIsPdf = !!payload.isPdf;
+      state.uploadPdfPageCount = parseInt(payload.pageCount, 10) || 0;
+      state.uploadStartPage = 1;
+      state.uploadEndPage = state.uploadPdfPageCount > 0 ? Math.min(5, state.uploadPdfPageCount) : 1;
       state.uploadRawText = "";
       state.uploadInfo = "";
       state.uploadError = (payload && payload.error) || "ફાઇલ વાંચી શકાઈ નથી.";
       state.uploadPreviewGroups = null;
-      showToast("PDF માંથી લખાણ મળ્યું નથી.");
+      showToast("PDF માંથી લખાણ મળ્યું નથી — AI OCR વાપરો.");
+    }
+    render();
+  };
+
+  window.__onPdfPageRendered = function (payload) {
+    state.pdfViewerLoading = false;
+    if (payload && payload.ok && payload.dataUrl) {
+      state.pdfViewerPage = payload.pageIndex || 0;
+      if (payload.pageCount) state.uploadPdfPageCount = payload.pageCount;
+      state.pdfViewerDataUrl = payload.dataUrl;
+    } else {
+      showToast("PDF પેજ લોડ થઈ શક્યું નથી.");
+    }
+    render();
+  };
+
+  window.__onAiOcrProgress = function (payload) {
+    if (!payload) return;
+    state.aiOcrRunning = true;
+    state.aiOcrStatus = payload.statusText || `પેજ ${payload.done}/${payload.total}...`;
+    const statusEl = document.getElementById("ai-ocr-status-text");
+    if (statusEl) statusEl.textContent = state.aiOcrStatus;
+    else render();
+  };
+
+  window.__onAiOcrComplete = function (payload) {
+    state.aiOcrRunning = false;
+    state.aiOcrStatus = "";
+    if (payload && payload.ok && payload.text) {
+      state.uploadRawText = payload.text;
+      state.uploadError = "";
+      const baseName = state.uploadFileName.replace(/\.(pdf|txt)$/i, "").replace(/[_-]+/g, " ").trim();
+      const parsed = window.GyaniParser.parseTextToTopicGroups(payload.text, baseName || "નવો ટોપિક");
+      state.uploadPreviewGroups = parsed;
+      state.uploadExpandedGroups = { 0: true };
+      const totalQ = parsed.reduce((acc, g) => acc + g.questions.length, 0);
+      state.uploadInfo = `🤖 AI થી 100% સચોટ વાંચન પૂર્ણ! (${parsed.length} ટોપિક • ${totalQ} પ્રશ્નો)`;
+      showToast(`સફળ! ${parsed.length} ટોપિક, ${totalQ} પ્રશ્નો તૈયાર!`);
+      vibrate(35);
+    } else {
+      state.uploadError = (payload && payload.error) || "AI PDF વાંચવામાં ભૂલ આવી.";
+      showToast(state.uploadError);
     }
     render();
   };
@@ -939,8 +998,41 @@
             <button class="btn btn-gold" data-action="pick-doc">📂 PDF / TXT ફાઇલ પસંદ કરો</button>
             <button class="btn btn-outline btn-sm" data-action="load-sample-text">✨ નમૂનો લોડ કરો</button>
           </div>
-          ${state.uploadFileName ? `<div class="meta-chip green" style="margin-top:10px;">📎 ${esc(state.uploadFileName)}</div>` : ""}
+          ${state.uploadFileName ? `<div class="meta-chip green" style="margin-top:10px;">📎 ${esc(state.uploadFileName)}${state.uploadPdfPageCount > 0 ? ` (${state.uploadPdfPageCount} પેજ)` : ""}</div>` : ""}
         </div>
+
+        ${state.uploadIsPdf && state.uploadPdfPageCount > 0 ? `
+          <div class="card" style="border:2px solid var(--gold-400);background:#FFFBF0;">
+            <h3 class="test-title">🤖 100% સચોટ PDF રીડર (કોઈપણ ફોન્ટ!)</h3>
+            <p style="font-size:12.5px;color:var(--ink-700);margin:0 0 10px;line-height:1.5;">
+              <strong>LMG-Arun, LMG-Rupen, Gopika, Shree-Guj, Unicode, કે સ્કેન કરેલી PDF</strong> — બધી PDF ના શબ્દો અને વાક્યો બિલકુલ <strong>મૂળ PDF જેવા જ</strong> વાંચવા માટે આ વિકલ્પ વાપરો:
+            </p>
+            <div class="row-gap" style="margin-bottom:9px;">
+              <button class="btn btn-outline btn-block btn-sm" data-action="open-pdf-viewer">👁️ મૂળ PDF પેજ જુઓ (100% Original View)</button>
+            </div>
+            <div class="row-gap" style="margin-bottom:9px;">
+              <div style="flex:1;">
+                <label class="field-label" style="font-size:12px;">પેજ થી</label>
+                <input class="field-input-light" id="upload-start-page" type="number" min="1" max="${state.uploadPdfPageCount}" value="${esc(state.uploadStartPage)}" />
+              </div>
+              <div style="flex:1;">
+                <label class="field-label" style="font-size:12px;">પેજ સુધી (મહત્તમ 20)</label>
+                <input class="field-input-light" id="upload-end-page" type="number" min="1" max="${state.uploadPdfPageCount}" value="${esc(state.uploadEndPage)}" />
+              </div>
+            </div>
+            ${state.aiOcrRunning ? `
+              <div class="shuffle-note" style="margin-bottom:8px;">
+                <span>⏳</span>
+                <span id="ai-ocr-status-text">${esc(state.aiOcrStatus || "AI PDF વાંચી રહ્યું છે...")}</span>
+              </div>
+              <button class="btn btn-danger btn-block btn-sm" data-action="cancel-ai-ocr">✖ રદ કરો</button>
+            ` : (db.settings.geminiApiKey ? `
+              <button class="btn btn-gold btn-block" data-action="start-ai-ocr">🤖 AI થી 100% સચોટ PDF વાંચો</button>
+            ` : `
+              <button class="btn btn-navy btn-block btn-sm" data-action="go-ai-settings">🔑 Gemini API Key ઉમેરો (મફત — સેટિંગ્સમાં)</button>
+            `)}
+          </div>
+        ` : ""}
 
         ${state.uploadInfo ? `
           <div class="card" style="background:#EFF6FF;border-color:#93C5FD;color:#1E40AF;font-size:13px;">
@@ -1109,6 +1201,11 @@
           <div class="field-group">
             <label class="field-label">Admin સુરક્ષા PIN (4-6 અંક)</label>
             <input class="field-input-light" id="set-pin" type="text" inputmode="numeric" maxlength="6" value="${esc(db.settings.adminPin)}" />
+          </div>
+          <div class="field-group">
+            <label class="field-label">🤖 Gemini API Key (કોઈપણ ફોન્ટની PDF 100% સચોટ વાંચવા)</label>
+            <input class="field-input-light" id="set-gemini-key" type="password" placeholder="AIza..." value="${esc(db.settings.geminiApiKey || "")}" />
+            <div style="font-size:11.5px;color:var(--ink-500);margin-top:4px;">મફત Key મેળવો: <strong>aistudio.google.com/apikey</strong> (ફક્ત તમારા ફોનમાં સુરક્ષિત રહેશે)</div>
           </div>
           <button class="btn btn-gold btn-block" data-action="save-settings">💾 સેટિંગ્સ સેવ કરો</button>
         </div>
@@ -1313,6 +1410,30 @@
       `;
     }
 
+    if (m.type === "pdfViewer") {
+      const p = state.pdfViewerPage || 0;
+      const total = state.uploadPdfPageCount || 1;
+      return `
+        <div class="modal-backdrop">
+          <div class="modal-sheet" style="max-height:92vh;">
+            <h3 class="modal-title">📄 મૂળ PDF પેજ ${p + 1} / ${total} <button class="modal-close" data-action="close-modal">✕</button></h3>
+            <div style="background:#F3F4F6;border-radius:12px;padding:6px;min-height:260px;display:flex;align-items:center;justify-content:center;overflow:auto;margin-bottom:10px;">
+              ${state.pdfViewerLoading
+                ? `<div style="color:var(--navy-900);font-weight:700;">⏳ પેજ લોડ થઈ રહ્યું છે...</div>`
+                : (state.pdfViewerDataUrl
+                  ? `<img src="${esc(state.pdfViewerDataUrl)}" alt="PDF Page" style="width:100%;height:auto;border-radius:6px;display:block;" />`
+                  : `<div style="color:var(--ink-500);">પેજ ઉપલબ્ધ નથી.</div>`)
+              }
+            </div>
+            <div class="row-gap">
+              <button class="btn btn-outline btn-sm" style="flex:1;" ${p <= 0 ? "disabled style='opacity:0.45'" : ""} data-action="pdf-prev-page">← પાછલું પેજ</button>
+              <button class="btn btn-navy btn-sm" style="flex:1;" ${p + 1 >= total ? "disabled style='opacity:0.45'" : ""} data-action="pdf-next-page">આગલું પેજ →</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return "";
   }
 
@@ -1358,6 +1479,8 @@
     if (getVal("upload-title-input") !== undefined) state.uploadTitlePrefix = getVal("upload-title-input");
     if (getVal("upload-duration-input") !== undefined) state.uploadDuration = getVal("upload-duration-input");
     if (getVal("upload-neg-input") !== undefined) state.uploadNegMark = getVal("upload-neg-input");
+    if (getVal("upload-start-page") !== undefined) state.uploadStartPage = parseInt(getVal("upload-start-page"), 10) || 1;
+    if (getVal("upload-end-page") !== undefined) state.uploadEndPage = parseInt(getVal("upload-end-page"), 10) || 1;
   }
 
   // ---------- Event Delegation ----------
@@ -1619,6 +1742,69 @@
           const fi = document.getElementById("fallback-file-input");
           if (fi) fi.click();
         }
+        break;
+      case "open-pdf-viewer":
+        if (!requireAdmin()) return;
+        if (hasBridge() && window.AndroidBridge.renderPdfPage) {
+          state.modal = { type: "pdfViewer" };
+          state.pdfViewerLoading = true;
+          render();
+          window.AndroidBridge.renderPdfPage(0);
+        } else {
+          showToast("આ ફીચર Android App માં ઉપલબ્ધ છે.");
+        }
+        break;
+      case "pdf-prev-page":
+        if (state.pdfViewerPage > 0 && hasBridge() && window.AndroidBridge.renderPdfPage) {
+          state.pdfViewerLoading = true;
+          render();
+          window.AndroidBridge.renderPdfPage(state.pdfViewerPage - 1);
+        }
+        break;
+      case "pdf-next-page":
+        if (state.pdfViewerPage + 1 < state.uploadPdfPageCount && hasBridge() && window.AndroidBridge.renderPdfPage) {
+          state.pdfViewerLoading = true;
+          render();
+          window.AndroidBridge.renderPdfPage(state.pdfViewerPage + 1);
+        }
+        break;
+      case "go-ai-settings":
+        if (!requireAdmin()) return;
+        state.screen = "settings";
+        render();
+        break;
+      case "start-ai-ocr": {
+        if (!requireAdmin()) return;
+        const apiKey = (db.settings.geminiApiKey || "").trim();
+        if (!apiKey) {
+          showToast("પહેલા સેટિંગ્સ (⚙️) માં Gemini API Key ઉમેરો.");
+          state.screen = "settings";
+          render();
+          return;
+        }
+        const s = Math.max(1, parseInt(state.uploadStartPage, 10) || 1);
+        const e = Math.min(state.uploadPdfPageCount || s, Math.max(s, parseInt(state.uploadEndPage, 10) || s));
+        state.uploadStartPage = s;
+        state.uploadEndPage = e;
+        if (hasBridge() && window.AndroidBridge.startAiPdfRead) {
+          state.aiOcrRunning = true;
+          state.aiOcrStatus = `AI પેજ ${s}–${e} શરૂ કરી રહ્યું છે...`;
+          state.uploadError = "";
+          render();
+          window.AndroidBridge.startAiPdfRead(apiKey, s, e);
+        } else {
+          showToast("આ ફીચર Android App માં ઉપલબ્ધ છે.");
+        }
+        break;
+      }
+      case "cancel-ai-ocr":
+        if (hasBridge() && window.AndroidBridge.cancelAiPdfRead) {
+          window.AndroidBridge.cancelAiPdfRead();
+        }
+        state.aiOcrRunning = false;
+        state.aiOcrStatus = "";
+        showToast("રદ કરવામાં આવ્યું.");
+        render();
         break;
       case "load-sample-text":
         if (!requireAdmin()) return;
@@ -1928,6 +2114,8 @@
         const email = (document.getElementById("set-email").value || "").trim().toLowerCase();
         const mobile = String(document.getElementById("set-mobile").value || "").replace(/\D/g, "");
         const pin = String(document.getElementById("set-pin").value || "").trim();
+        const geminiKeyEl = document.getElementById("set-gemini-key");
+        const geminiKey = geminiKeyEl ? geminiKeyEl.value.trim() : (db.settings.geminiApiKey || "");
         if (!email.includes("@")) { showToast("માન્ય Admin Gmail લખો."); return; }
         if (mobile.length !== 10) { showToast("10 અંકનો Admin મોબાઇલ નંબર લખો."); return; }
         if (pin.length < 4) { showToast("PIN ઓછામાં ઓછો 4 અંકનો રાખો."); return; }
@@ -1936,6 +2124,7 @@
         db.settings.adminEmail = email;
         db.settings.adminMobile = mobile;
         db.settings.adminPin = pin;
+        db.settings.geminiApiKey = geminiKey;
         saveDb(db);
         showToast("બધા Admin સેટિંગ્સ સેવ થઈ ગયા!");
         render();

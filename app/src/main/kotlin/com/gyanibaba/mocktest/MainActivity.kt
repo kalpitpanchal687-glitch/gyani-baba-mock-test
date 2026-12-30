@@ -256,6 +256,15 @@ class MainActivity : Activity() {
             val payload = try {
                 val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("ફાઇલ ખોલી શકાઈ નથી.")
+                var pageCount = 0
+                if (isPdf) {
+                    try {
+                        val cachedPdf = File(cacheDir, "last_picked.pdf")
+                        cachedPdf.writeBytes(bytes)
+                        pageCount = GeminiPdfOcr.getPageCount(cachedPdf)
+                    } catch (_: Throwable) {
+                    }
+                }
                 val res = if (isPdf) {
                     PdfTextExtractor.extractPdfText(bytes)
                 } else {
@@ -265,6 +274,7 @@ class MainActivity : Activity() {
                     put("ok", res.ok)
                     put("fileName", fileName)
                     put("isPdf", isPdf)
+                    put("pageCount", pageCount)
                     put("method", res.method)
                     put("text", res.text)
                     if (res.error != null) put("error", res.error)
@@ -280,6 +290,7 @@ class MainActivity : Activity() {
                     put("ok", false)
                     put("fileName", fileName)
                     put("isPdf", isPdf)
+                    put("pageCount", 0)
                     put("text", "")
                     put("error", "ફાઇલ વાંચવામાં ભૂલ: ${e.message ?: "અજ્ઞાત ભૂલ"}")
                 }
@@ -534,6 +545,58 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.0.6"
+        fun renderPdfPage(pageIndex: Int) {
+            Thread {
+                val cachedPdf = File(cacheDir, "last_picked.pdf")
+                val total = GeminiPdfOcr.getPageCount(cachedPdf)
+                val dataUrl = GeminiPdfOcr.renderPageDataUrl(cachedPdf, pageIndex, 1080)
+                val payload = JSONObject().apply {
+                    put("ok", dataUrl != null)
+                    put("pageIndex", pageIndex)
+                    put("pageCount", total)
+                    if (dataUrl != null) put("dataUrl", dataUrl)
+                }
+                dispatchToJs("window.__onPdfPageRendered", payload.toString())
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun startAiPdfRead(apiKey: String, startPage1Based: Int, endPage1Based: Int) {
+            ocrCancelledFlag = false
+            Thread {
+                val cachedPdf = File(cacheDir, "last_picked.pdf")
+                val (ok, resultOrErr) = GeminiPdfOcr.readPageRange(
+                    pdfFile = cachedPdf,
+                    apiKey = apiKey,
+                    startPage1Based = startPage1Based,
+                    endPage1Based = endPage1Based,
+                    isCancelled = { ocrCancelledFlag },
+                    onProgress = { done, total, statusText ->
+                        val prog = JSONObject().apply {
+                            put("done", done)
+                            put("total", total)
+                            put("statusText", statusText)
+                        }
+                        dispatchToJs("window.__onAiOcrProgress", prog.toString())
+                    }
+                )
+                val donePayload = JSONObject().apply {
+                    put("ok", ok)
+                    if (ok) put("text", resultOrErr) else put("error", resultOrErr)
+                }
+                dispatchToJs("window.__onAiOcrComplete", donePayload.toString())
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun cancelAiPdfRead() {
+            ocrCancelledFlag = true
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = "1.0.7"
     }
+
+    @Volatile
+    private var ocrCancelledFlag: Boolean = false
 }

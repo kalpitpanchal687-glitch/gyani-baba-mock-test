@@ -88,8 +88,8 @@ echo "==> [2/7] Linking resources & assets with aapt2..."
   -A "${STAGED_ASSETS}" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 7 \
-  --version-name "1.0.6" \
+  --version-code 8 \
+  --version-name "1.0.7" \
   -o "${BUILD_DIR}/unaligned.apk" \
   "${BUILD_DIR}/compiled_res/resources.zip" \
   --auto-add-overlay
@@ -100,7 +100,7 @@ javac -source 8 -target 8 -bootclasspath "${PLATFORM_JAR}" \
   -d "${BUILD_DIR}/classes" \
   @"${BUILD_DIR}/java_sources.txt"
 
-echo "==> [4/7] Compiling Kotlin sources (LegacyGujaratiConverter.kt, PdfTextExtractor.kt, MainActivity.kt)..."
+echo "==> [4/7] Compiling Kotlin sources (LegacyGujaratiConverter, GeminiPdfOcr, PdfTextExtractor, MainActivity)..."
 java -cp "${KOTLIN_COMPILER_JAR}:${KOTLIN_STDLIB_JAR}:${KOTLIN_REFLECT_JAR}:${KOTLIN_SCRIPT_JAR}:/usr/share/gradle/lib/trove4j-1.0.20200330.jar:/usr/share/gradle/lib/annotations-24.0.1.jar" \
   org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -no-stdlib \
@@ -108,6 +108,7 @@ java -cp "${KOTLIN_COMPILER_JAR}:${KOTLIN_STDLIB_JAR}:${KOTLIN_REFLECT_JAR}:${KO
   -cp "${PLATFORM_JAR}:${BUILD_DIR}/classes:${KOTLIN_STDLIB_JAR}" \
   -d "${BUILD_DIR}/classes" \
   "${SRC_MAIN}/kotlin/com/gyanibaba/mocktest/LegacyGujaratiConverter.kt" \
+  "${SRC_MAIN}/kotlin/com/gyanibaba/mocktest/GeminiPdfOcr.kt" \
   "${SRC_MAIN}/kotlin/com/gyanibaba/mocktest/PdfTextExtractor.kt" \
   "${SRC_MAIN}/kotlin/com/gyanibaba/mocktest/MainActivity.kt"
 
