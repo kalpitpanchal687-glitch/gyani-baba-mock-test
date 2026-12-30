@@ -8,18 +8,15 @@ import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
 /**
- * Pure-Kotlin PDF & TXT text extractor (v2) designed for accurate Gujarati & English MCQs.
+ * Pure-Kotlin PDF & TXT text extractor (v3) with AUTOMATIC EMBEDDED FONT PRESERVATION.
  *
- * Key PDF spec features implemented:
- * - Indirect object parser (N G obj ... endobj) with exact /Length stream slicing
- * - Compressed Object Streams (/Type /ObjStm) unpacking (used by Google Docs, Word, Chrome)
- * - Per-font /ToUnicode CMap tables with begincodespacerange, beginbfchar, beginbfrange
- *   (prevents ASCII/English/Number fonts from colliding with 2-byte Gujarati Identity-H fonts!)
- * - /Span << /ActualText ... >> BDC ... EMC support (exact Indic/Gujarati conjunct text)
- * - Page-tree traversal (/Pages -> /Kids) in exact reading order + inherited /Resources
- * - Form XObject (/Do) support
- * - Proper TJ spacing and Y-coordinate line breaks + Gujarati matra spacing cleanup
- * - Legacy non-Unicode Gujarati font detection (LMG, Gopika, Shree-Guj, Terafont, etc.)
+ * - For Unicode PDFs (Noto Sans Gujarati, Shruti, Nirmala UI, Google Docs, Chrome, Word):
+ *   extracts clean Unicode text using per-font /ToUnicode CMaps + /ObjStm + /ActualText.
+ * - For non-Unicode / legacy fonts (LMG-Arun, LMG-Rupen, LMG-ArunA, Terafont, Gopika, Shree-Guj, etc.):
+ *   AUTOMATICALLY extracts the PDF's own embedded TrueType/OpenType font (/FontFile2 /FontFile3)
+ *   into @font-face data URLs and preserves exact raw character codes inside ⟦pf_N⟧...⟦/pf_N⟧ tags,
+ *   so the mock test renders 100% identically to the original PDF with ZERO language change!
+ * - Only falls back to LegacyGujaratiConverter if a legacy font has NO embedded font binary at all.
  */
 object PdfTextExtractor {
 
@@ -28,8 +25,11 @@ object PdfTextExtractor {
         val text: String,
         val method: String,
         val error: String? = null,
-        val info: String? = null
+        val info: String? = null,
+        val embeddedFonts: Map<String, String> = emptyMap()
     )
+
+    private enum class TtfCmapMode { NONE, UNICODE, SYMBOL_PUA }
 
     private data class PdfObj(
         val num: Int,
@@ -102,10 +102,16 @@ object PdfTextExtractor {
         val hasToUnicode: Boolean,
         val cMap: FontCMap?,
         val differences: Map<Int, String> = emptyMap(),
-        val encodingName: String = ""
+        val encodingName: String = "",
+        val embeddedFontKey: String? = null,
+        val embeddedFontDataUrl: String? = null,
+        val ttfCmapMode: TtfCmapMode = TtfCmapMode.NONE
     ) {
         val isLegacyLmg: Boolean
             get() = !hasToUnicode && LegacyGujaratiConverter.isLmgStyleFont(baseFont)
+
+        val useEmbeddedFont: Boolean
+            get() = isLegacyLmg && embeddedFontKey != null && embeddedFontDataUrl != null && ttfCmapMode != TtfCmapMode.NONE
 
         fun decodeBytes(bytes: ByteArray): String {
             if (bytes.isEmpty()) return ""
@@ -113,11 +119,33 @@ object PdfTextExtractor {
             if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
                 return String(bytes, 2, bytes.size - 2, Charset.forName("UTF-16BE"))
             }
-            // Prefer font's own ToUnicode CMap
+            // Prefer font's own ToUnicode CMap for true Unicode fonts
             if (cMap != null && cMap.map.isNotEmpty()) {
                 return cMap.decode(bytes)
             }
-            // Next: Legacy Gujarati font (LMG-Arun, LMG-Rupen, Terafont, etc.) -> auto convert to Unicode!
+            // BEST FOR LEGACY FONTS (LMG-Arun, LMG-Rupen, Terafont, Gopika, Shree-Guj, etc.):
+            // Render using the PDF's EXACT embedded font so the language NEVER changes!
+            if (useEmbeddedFont && embeddedFontKey != null) {
+                val sb = StringBuilder()
+                val offset = if (ttfCmapMode == TtfCmapMode.SYMBOL_PUA) 0xF000 else 0
+                var hasPrintable = false
+                for (b in bytes) {
+                    val code = b.toInt() and 0xFF
+                    if (code == 0x20 || code == 0x09 || code == 0x0A || code == 0x0D) {
+                        sb.append(code.toChar())
+                    } else if (code in 0x21..0xFF) {
+                        sb.append((code + offset).toChar())
+                        hasPrintable = true
+                    }
+                }
+                val content = sb.toString()
+                return if (hasPrintable) {
+                    "⟦$embeddedFontKey⟧$content⟦/$embeddedFontKey⟧"
+                } else {
+                    content
+                }
+            }
+            // Fallback for legacy Gujarati font ONLY when no embedded TTF binary exists in the PDF
             if (isLegacyLmg) {
                 val rawLatin = String(bytes, StandardCharsets.ISO_8859_1)
                 return LegacyGujaratiConverter.convert(rawLatin)
@@ -221,6 +249,7 @@ object PdfTextExtractor {
             // 3. Build FontInfo cache keyed by indirect object number
             val fontCache = HashMap<Int, FontInfo>()
             val legacyFontsFound = ArrayList<String>()
+            val embeddedFontsMap = LinkedHashMap<String, String>()
             for ((num, obj) in objMap) {
                 if (obj.dict.contains("/Type /Font") || obj.dict.contains("/Type/Font") ||
                     obj.dict.contains("/Subtype /Type0") || obj.dict.contains("/Subtype/Type0") ||
@@ -231,6 +260,9 @@ object PdfTextExtractor {
                     fontCache[num] = info
                     if (!info.hasToUnicode && LEGACY_GUJARATI_FONT_REGEX.containsMatchIn(info.baseFont)) {
                         legacyFontsFound.add(info.baseFont)
+                    }
+                    if (info.useEmbeddedFont && info.embeddedFontKey != null && info.embeddedFontDataUrl != null) {
+                        embeddedFontsMap[info.embeddedFontKey] = info.embeddedFontDataUrl
                     }
                 }
             }
@@ -280,18 +312,29 @@ object PdfTextExtractor {
                 if (fb.length > result.length) result = fb
             }
 
+            // Only keep embedded fonts that are actually referenced in the extracted text
+            val usedFonts = LinkedHashMap<String, String>()
+            for ((k, v) in embeddedFontsMap) {
+                if (result.contains("⟦$k⟧")) usedFonts[k] = v
+            }
+
             // Universal font support: NEVER block or fail with a font error!
             if (result.isNotBlank()) {
                 val hasGujarati = result.any { it in '\u0A80'..'\u0AFF' }
                 val method = when {
+                    usedFonts.isNotEmpty() -> "pdf+embedded-font"
                     legacyFontsFound.isNotEmpty() -> "pdf+auto-legacy-unicode"
                     hasGujarati -> "pdf+unicode-gujarati"
                     else -> "pdf+per-font"
                 }
-                val infoMsg = if (legacyFontsFound.isNotEmpty()) {
-                    "PDF ના ફોન્ટ આપમેળે Unicode ગુજરાતીમાં રૂપાંતરિત થયા છે. જરૂર હોય તો નીચેના બોક્સમાં લખાણ ચકાસી શકો છો."
-                } else null
-                ExtractionResult(true, result, method, error = null, info = infoMsg)
+                val infoMsg = when {
+                    usedFonts.isNotEmpty() ->
+                        "PDF ના પોતાના ${usedFonts.size} અસલ ફોન્ટ આપમેળે લોડ થઈ ગયા છે! પ્રિવ્યૂ અને મોક ટેસ્ટમાં PDF જેવી જ મૂળ ભાષા દેખાશે."
+                    legacyFontsFound.isNotEmpty() ->
+                        "PDF ના ફોન્ટ આપમેળે Unicode ગુજરાતીમાં રૂપાંતરિત થયા છે."
+                    else -> null
+                }
+                ExtractionResult(true, result, method, error = null, info = infoMsg, embeddedFonts = usedFonts)
             } else {
                 ExtractionResult(
                     false,
@@ -487,15 +530,156 @@ object PdfTextExtractor {
         // Parse /Encoding /Differences if present
         val diffs = parseDifferencesEncoding(dict, objMap)
 
+        // For legacy/non-Unicode fonts, extract the PDF's own embedded TrueType/OpenType font!
+        val hasToUni = (cMap != null && cMap.map.isNotEmpty())
+        var fontKey: String? = null
+        var fontDataUrl: String? = null
+        var cmapMode: TtfCmapMode = TtfCmapMode.NONE
+
+        if (!hasToUni && LegacyGujaratiConverter.isLmgStyleFont(baseFont)) {
+            val extracted = extractEmbeddedFont(objNum, dict, objMap)
+            if (extracted != null) {
+                fontKey = "pf_$objNum"
+                fontDataUrl = extracted.first
+                cmapMode = extracted.second
+            }
+        }
+
         return FontInfo(
             objNum = objNum,
             baseFont = baseFont,
             isIdentityH = isIdentityH,
-            hasToUnicode = (cMap != null && cMap.map.isNotEmpty()),
+            hasToUnicode = hasToUni,
             cMap = cMap,
             differences = diffs,
-            encodingName = encName
+            encodingName = encName,
+            embeddedFontKey = fontKey,
+            embeddedFontDataUrl = fontDataUrl,
+            ttfCmapMode = cmapMode
         )
+    }
+
+    private fun extractEmbeddedFont(
+        objNum: Int,
+        fontDict: String,
+        objMap: Map<Int, PdfObj>
+    ): Pair<String, TtfCmapMode>? {
+        return try {
+            // Find /FontDescriptor directly on this font or via /DescendantFonts
+            var descDict: String? = resolveFontDescriptorDict(fontDict, objMap)
+            if (descDict == null) {
+                val descRef = Regex("""/DescendantFonts\s*\[\s*(\d+)\s+\d+\s+R""").find(fontDict)?.groupValues?.get(1)?.toIntOrNull()
+                if (descRef != null) {
+                    val cidDict = objMap[descRef]?.dict ?: ""
+                    descDict = resolveFontDescriptorDict(cidDict, objMap)
+                }
+            }
+            if (descDict == null) return null
+
+            // Prefer /FontFile2 (TrueType TTF) then /FontFile3 (OpenType OTF/CFF)
+            val ff2Ref = Regex("""/FontFile2\s+(\d+)\s+\d+\s+R""").find(descDict)?.groupValues?.get(1)?.toIntOrNull()
+            val ff3Ref = Regex("""/FontFile3\s+(\d+)\s+\d+\s+R""").find(descDict)?.groupValues?.get(1)?.toIntOrNull()
+            val fontFileObj = (ff2Ref ?: ff3Ref)?.let { objMap[it] } ?: return null
+            val raw = fontFileObj.streamBytes ?: return null
+            val bytes = decodeStream(raw, fontFileObj.dict) ?: return null
+            if (bytes.size < 64 || bytes.size > 1_500_000) return null
+
+            // Verify TrueType / OpenType magic header
+            val isTtf = (bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte() && bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()) ||
+                (bytes[0] == 't'.code.toByte() && bytes[1] == 'r'.code.toByte() && bytes[2] == 'u'.code.toByte() && bytes[3] == 'e'.code.toByte())
+            val isOtf = bytes[0] == 'O'.code.toByte() && bytes[1] == 'T'.code.toByte() && bytes[2] == 'T'.code.toByte() && bytes[3] == 'O'.code.toByte()
+            if (!isTtf && !isOtf) return null
+
+            val mode = detectTtfCmapMode(bytes)
+            if (mode == TtfCmapMode.NONE) return null
+
+            val mime = if (isOtf) "font/otf" else "font/ttf"
+            val b64 = encodeBase64(bytes)
+            Pair("data:$mime;base64,$b64", mode)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun resolveFontDescriptorDict(dict: String, objMap: Map<Int, PdfObj>): String? {
+        val ref = Regex("""/FontDescriptor\s+(\d+)\s+\d+\s+R""").find(dict)?.groupValues?.get(1)?.toIntOrNull()
+        if (ref != null) return objMap[ref]?.dict
+        val idx = dict.indexOf("/FontDescriptor")
+        if (idx < 0) return null
+        val start = dict.indexOf("<<", idx)
+        if (start < 0) return null
+        return extractBalancedDict(dict, start)
+    }
+
+    private fun detectTtfCmapMode(bytes: ByteArray): TtfCmapMode {
+        if (bytes.size < 12) return TtfCmapMode.NONE
+        val numTables = u16(bytes, 4)
+        var cmapOffset = -1
+        for (i in 0 until numTables) {
+            val rec = 12 + i * 16
+            if (rec + 16 > bytes.size) break
+            if (bytes[rec] == 'c'.code.toByte() &&
+                bytes[rec + 1] == 'm'.code.toByte() &&
+                bytes[rec + 2] == 'a'.code.toByte() &&
+                bytes[rec + 3] == 'p'.code.toByte()
+            ) {
+                cmapOffset = u32(bytes, rec + 8)
+                break
+            }
+        }
+        if (cmapOffset < 0 || cmapOffset + 4 > bytes.size) return TtfCmapMode.NONE
+        val numSub = u16(bytes, cmapOffset + 2)
+        var hasSymbol = false
+        var hasUnicode = false
+        var hasMacRoman = false
+        for (i in 0 until numSub) {
+            val rec = cmapOffset + 4 + i * 8
+            if (rec + 8 > bytes.size) break
+            val platformId = u16(bytes, rec)
+            val encodingId = u16(bytes, rec + 2)
+            when {
+                platformId == 3 && encodingId == 0 -> hasSymbol = true
+                platformId == 3 && (encodingId == 1 || encodingId == 10) -> hasUnicode = true
+                platformId == 0 -> hasUnicode = true
+                platformId == 1 && encodingId == 0 -> hasMacRoman = true
+            }
+        }
+        return when {
+            hasSymbol && !hasUnicode -> TtfCmapMode.SYMBOL_PUA
+            hasUnicode || hasMacRoman -> TtfCmapMode.UNICODE
+            hasSymbol -> TtfCmapMode.SYMBOL_PUA
+            else -> TtfCmapMode.NONE
+        }
+    }
+
+    private fun u16(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+
+    private fun u32(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or
+            ((b[off + 1].toInt() and 0xFF) shl 16) or
+            ((b[off + 2].toInt() and 0xFF) shl 8) or
+            (b[off + 3].toInt() and 0xFF)
+
+    private val B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    private fun encodeBase64(data: ByteArray): String {
+        val sb = StringBuilder(((data.size + 2) / 3) * 4)
+        var i = 0
+        while (i < data.size) {
+            val b0 = data[i].toInt() and 0xFF
+            val has1 = i + 1 < data.size
+            val has2 = i + 2 < data.size
+            val b1 = if (has1) data[i + 1].toInt() and 0xFF else 0
+            val b2 = if (has2) data[i + 2].toInt() and 0xFF else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            sb.append(B64_CHARS[(triple shr 18) and 0x3F])
+            sb.append(B64_CHARS[(triple shr 12) and 0x3F])
+            sb.append(if (has1) B64_CHARS[(triple shr 6) and 0x3F] else '=')
+            sb.append(if (has2) B64_CHARS[triple and 0x3F] else '=')
+            i += 3
+        }
+        return sb.toString()
     }
 
     private fun loadCMapFromObj(objNum: Int, objMap: Map<Int, PdfObj>): FontCMap? {
@@ -1173,6 +1357,7 @@ object PdfTextExtractor {
             .replace(Regex("(\\u0ACD) ([\\u0A95-\\u0AB9\\u0AF9])"), "$1$2")
             .replace(Regex(" ?\\n ?"), "\n")
             .replace(Regex("\\n{3,}"), "\n\n")
+            .replace(Regex("⟦/(pf_\\d+)⟧( *)⟦\\1⟧"), "$2")
             .trim()
     }
 

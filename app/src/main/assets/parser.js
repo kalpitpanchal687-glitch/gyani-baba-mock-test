@@ -163,7 +163,7 @@
    */
   function parseTextToTopicGroups(rawInput, fallbackTopicName) {
     const cleanFallback = (fallbackTopicName || "સામાન્ય મોક ટેસ્ટ").trim();
-    const normalized = String(rawInput || "")
+    let normalized = String(rawInput || "")
       .replace(/\r\n/g, "\n")
       .replace(/\r/g, "\n")
       .replace(/\u00A0/g, " ")
@@ -171,6 +171,23 @@
       .trim();
 
     if (!normalized) return [];
+
+    // Pre-split inline question boundaries like: "... (D) carrot 12 . Next Q (A) ... 13 . Next Q"
+    // Also supports space before dot ("11 .") and Gujarati digits ("૧૧ .")!
+    normalized = normalized.replace(
+      /([^\n(])\s+([0-9૦-૯०-९]{1,3})\s*([.)])\s+(?=\S)/g,
+      (full, prevCh, numStr, punct, offset, whole) => {
+        if (prevCh === "(") return full;
+        const before = whole.slice(Math.max(0, offset - 70), offset + 1);
+        const isAfterOptionD = /\([Ddડઘ]\)|\b[Ddડઘ][.)]/.test(before);
+        const isAfterSentenceEnd = /[.?!)\]]$/.test(prevCh) && !/\(\s*$/.test(before);
+        const isAfterClosingFont = /⟦\/pf_\d+⟧$/.test(before);
+        if (isAfterOptionD || isAfterSentenceEnd || isAfterClosingFont) {
+          return `${prevCh}\n${numStr}${punct} `;
+        }
+        return full;
+      }
+    );
 
     const { bodyText, keyMap } = extractAnswerKeySection(normalized);
     const lines = bodyText.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
@@ -311,8 +328,11 @@
         continue;
       }
 
-      // 4) Inline multiple options on same line
-      if (currentQ) {
+      // 4) Inline multiple options on same line (do NOT steal lines that start a new numbered question!)
+      const looksLikeNewQuestion =
+        (gujQuestionOnlyRegex.test(line)) ||
+        (questionStartRegex.test(line) && !(currentQ && currentQ.rawOpts.length === 0 && /^(?:•|\s)*[\[(]?1[\])]/.test(line)));
+      if (currentQ && !looksLikeNewQuestion) {
         const inline = splitInlineOptions(line);
         if (inline) {
           for (const item of inline) {

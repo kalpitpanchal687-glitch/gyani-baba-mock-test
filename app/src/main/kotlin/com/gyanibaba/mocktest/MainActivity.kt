@@ -269,6 +269,11 @@ class MainActivity : Activity() {
                     put("text", res.text)
                     if (res.error != null) put("error", res.error)
                     if (res.info != null) put("info", res.info)
+                    if (res.embeddedFonts.isNotEmpty()) {
+                        val fontsJson = JSONObject()
+                        for ((k, v) in res.embeddedFonts) fontsJson.put(k, v)
+                        put("embeddedFonts", fontsJson)
+                    }
                 }
             } catch (e: Exception) {
                 JSONObject().apply {
@@ -529,6 +534,6 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.0.5"
+        fun getAppVersion(): String = "1.0.6"
     }
 }

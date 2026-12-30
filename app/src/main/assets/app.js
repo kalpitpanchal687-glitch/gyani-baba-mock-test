@@ -17,6 +17,31 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Safely render text while applying exact original PDF embedded @font-face tags (⟦pf_N⟧...⟦/pf_N⟧)
+  function renderRich(str) {
+    return esc(str)
+      .replace(/⟦(pf_\d+)⟧/g, '<span class="pdf-font-run" style="font-family:\'$1\',sans-serif;">')
+      .replace(/⟦\/pf_\d+⟧/g, "</span>");
+  }
+
+  function syncEmbeddedFonts() {
+    try {
+      let styleEl = document.getElementById("gyani-pdf-fonts");
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "gyani-pdf-fonts";
+        if (document.head) document.head.appendChild(styleEl);
+      }
+      const map = (db && db.embeddedFonts) || {};
+      const css = Object.keys(map).map((k) => {
+        if (!/^pf_\d+$/.test(k)) return "";
+        const src = String(map[k] || "").replace(/['"()\\]/g, "");
+        return `@font-face{font-family:'${k}';src:url(${src});font-display:swap;}`;
+      }).join("\n");
+      styleEl.textContent = css;
+    } catch (_) {}
+  }
+
   function vibrate(ms) {
     try {
       if (hasBridge() && window.AndroidBridge.vibrate) window.AndroidBridge.vibrate(ms || 20);
@@ -62,6 +87,7 @@
           parsed.settings = Object.assign(window.GYANI_SEED_DATA().settings, parsed.settings || {});
           parsed.results = Array.isArray(parsed.results) ? parsed.results : [];
           parsed.lastCorrectLetterMap = parsed.lastCorrectLetterMap || {};
+          parsed.embeddedFonts = parsed.embeddedFonts || {};
           return parsed;
         }
       }
@@ -226,6 +252,11 @@
     if (!requireAdmin()) return;
     if (!payload) return;
     if (payload.ok && payload.text) {
+      if (payload.embeddedFonts && typeof payload.embeddedFonts === "object") {
+        db.embeddedFonts = Object.assign({}, db.embeddedFonts || {}, payload.embeddedFonts);
+        saveDb(db);
+        syncEmbeddedFonts();
+      }
       state.uploadFileName = payload.fileName || "uploaded_file";
       state.uploadRawText = payload.text;
       state.uploadError = "";
@@ -632,7 +663,7 @@
                   <div style="display:flex;align-items:center;gap:12px;cursor:pointer;" data-action="open-folder" data-folder-id="${esc(f.id)}">
                     <div class="folder-icon-wrap">📁</div>
                     <div class="folder-body">
-                      <h4 class="folder-name">${esc(f.name)}</h4>
+                      <h4 class="folder-name">${renderRich(f.name)}</h4>
                       <div class="folder-meta">
                         <span class="meta-chip">${fTests.length} ટેસ્ટ</span>
                         <span class="meta-chip">${fQCount} પ્રશ્નો</span>
@@ -757,12 +788,12 @@
 
         <div class="question-card">
           <span class="q-number-badge">પ્રશ્ન ${ex.currentIndex + 1}</span>
-          <p class="q-text">${esc(q.text)}</p>
+          <p class="q-text">${renderRich(q.text)}</p>
           <div class="option-list">
             ${q.options.map((opt) => `
               <button class="option-btn ${chosenId === opt.id ? "selected" : ""}" data-action="select-option" data-qid="${esc(q.id)}" data-oid="${esc(opt.id)}">
                 <span class="option-letter">${esc(opt.letter)}</span>
-                <span class="option-text">${esc(opt.text)}</span>
+                <span class="option-text">${renderRich(opt.text)}</span>
               </button>
             `).join("")}
           </div>
@@ -872,15 +903,15 @@
                 <strong style="font-size:13px;color:var(--navy-900);">પ્રશ્ન ${idx + 1}</strong>
                 ${badge}
               </div>
-              <div style="font-size:14.5px;font-weight:700;color:var(--ink-900);margin-bottom:6px;">${esc(d.questionText)}</div>
+              <div style="font-size:14.5px;font-weight:700;color:var(--ink-900);margin-bottom:6px;">${renderRich(d.questionText)}</div>
               ${d.options.map((o) => {
                 let cls = "review-opt";
                 let tag = "";
                 if (o.isCorrect) { cls += " is-correct"; tag = " ✓ સાચો જવાબ"; }
                 else if (d.chosenOptionId === o.id && d.status === "wrong") { cls += " is-user-wrong"; tag = " (તમારો જવાબ)"; }
-                return `<div class="${cls}"><strong>${esc(o.letter)})</strong> ${esc(o.text)}${tag}</div>`;
+                return `<div class="${cls}"><strong>${esc(o.letter)})</strong> ${renderRich(o.text)}${tag}</div>`;
               }).join("")}
-              ${d.explanation ? `<div class="explain-box">💡 <strong>સમજૂતી:</strong> ${esc(d.explanation)}</div>` : ""}
+              ${d.explanation ? `<div class="explain-box">💡 <strong>સમજૂતી:</strong> ${renderRich(d.explanation)}</div>` : ""}
             </div>
           `;
         }).join("")}
@@ -967,7 +998,7 @@
               return `
               <div style="margin-bottom:10px;border:1.5px solid var(--cream-200);border-radius:12px;padding:9px;background:#FFFDF8;">
                 <button class="btn btn-outline btn-sm btn-block" style="justify-content:space-between;background:#FFF7DF;border-color:#F3C45A;color:var(--navy-900);" data-action="toggle-preview-group" data-gidx="${gIdx}">
-                  <span style="text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 ${esc(g.topicName)}</span>
+                  <span style="text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 ${renderRich(g.topicName)}</span>
                   <span style="flex-shrink:0;">${g.questions.length} પ્રશ્નો ${isOpen ? "▲" : "▼"}</span>
                 </button>
                 ${isOpen ? `
@@ -975,12 +1006,12 @@
                     ${g.questions.map((q, qIdx) => `
                       <div class="preview-q-item">
                         <div style="font-weight:700;font-size:13.5px;margin-bottom:5px;">
-                          ${qIdx + 1}. ${esc(q.text)}
+                          ${qIdx + 1}. ${renderRich(q.text)}
                           ${q.answerMissing ? `<span class="meta-chip red" style="margin-left:4px;">જવાબ ચકાસો</span>` : ""}
                         </div>
                         ${q.options.map((opt, oIdx) => `
                           <div class="preview-opt ${opt.isCorrect ? "ok" : ""}" style="cursor:pointer;" data-action="preview-set-correct" data-gidx="${gIdx}" data-qidx="${qIdx}" data-oidx="${oIdx}">
-                            <strong>${["A", "B", "C", "D"][oIdx]})</strong> ${esc(opt.text)} ${opt.isCorrect ? "✓ (સાચો)" : ""}
+                            <strong>${["A", "B", "C", "D"][oIdx]})</strong> ${renderRich(opt.text)} ${opt.isCorrect ? "✓ (સાચો)" : ""}
                           </div>
                         `).join("")}
                       </div>
@@ -1238,8 +1269,8 @@
             <button class="btn btn-gold btn-block btn-sm" style="margin-bottom:10px;" data-action="open-add-question" data-test-id="${esc(testObj.id)}">➕ નવો પ્રશ્ન ઉમેરો</button>
             ${testObj.questions.map((q, idx) => `
               <div class="preview-q-item">
-                <div style="font-weight:700;font-size:13.5px;margin-bottom:4px;">${idx + 1}. ${esc(q.text)}</div>
-                ${q.options.map((o, oi) => `<div class="preview-opt ${o.isCorrect ? "ok" : ""}">${["A", "B", "C", "D"][oi]}) ${esc(o.text)} ${o.isCorrect ? "✓" : ""}</div>`).join("")}
+                <div style="font-weight:700;font-size:13.5px;margin-bottom:4px;">${idx + 1}. ${renderRich(q.text)}</div>
+                ${q.options.map((o, oi) => `<div class="preview-opt ${o.isCorrect ? "ok" : ""}">${["A", "B", "C", "D"][oi]}) ${renderRich(o.text)} ${o.isCorrect ? "✓" : ""}</div>`).join("")}
                 <div class="admin-row-actions">
                   <button class="btn btn-outline btn-sm" style="flex:1;" data-action="open-edit-question" data-test-id="${esc(testObj.id)}" data-qid="${esc(q.id)}">✏️ સુધારો</button>
                   <button class="btn btn-danger btn-sm" data-action="delete-question" data-test-id="${esc(testObj.id)}" data-qid="${esc(q.id)}">🗑️</button>
@@ -1954,6 +1985,7 @@
   });
 
   // ---------- Boot ----------
+  syncEmbeddedFonts();
   render();
   setTimeout(() => {
     state.screen = session ? "home" : "login";

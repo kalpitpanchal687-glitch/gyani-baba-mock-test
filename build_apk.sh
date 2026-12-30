@@ -88,8 +88,8 @@ echo "==> [2/7] Linking resources & assets with aapt2..."
   -A "${STAGED_ASSETS}" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 6 \
-  --version-name "1.0.5" \
+  --version-code 7 \
+  --version-name "1.0.6" \
   -o "${BUILD_DIR}/unaligned.apk" \
   "${BUILD_DIR}/compiled_res/resources.zip" \
   --auto-add-overlay
