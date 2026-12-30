@@ -268,6 +268,7 @@ class MainActivity : Activity() {
                     put("method", res.method)
                     put("text", res.text)
                     if (res.error != null) put("error", res.error)
+                    if (res.info != null) put("info", res.info)
                 }
             } catch (e: Exception) {
                 JSONObject().apply {
@@ -528,6 +529,6 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.0.4"
+        fun getAppVersion(): String = "1.0.5"
     }
 }

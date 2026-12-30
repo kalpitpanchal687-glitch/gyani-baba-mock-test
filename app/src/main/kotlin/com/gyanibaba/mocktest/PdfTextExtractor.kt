@@ -27,7 +27,8 @@ object PdfTextExtractor {
         val ok: Boolean,
         val text: String,
         val method: String,
-        val error: String? = null
+        val error: String? = null,
+        val info: String? = null
     )
 
     private data class PdfObj(
@@ -103,6 +104,9 @@ object PdfTextExtractor {
         val differences: Map<Int, String> = emptyMap(),
         val encodingName: String = ""
     ) {
+        val isLegacyLmg: Boolean
+            get() = !hasToUnicode && LegacyGujaratiConverter.isLmgStyleFont(baseFont)
+
         fun decodeBytes(bytes: ByteArray): String {
             if (bytes.isEmpty()) return ""
             // Always honor UTF-16BE BOM
@@ -112,6 +116,11 @@ object PdfTextExtractor {
             // Prefer font's own ToUnicode CMap
             if (cMap != null && cMap.map.isNotEmpty()) {
                 return cMap.decode(bytes)
+            }
+            // Next: Legacy Gujarati font (LMG-Arun, LMG-Rupen, Terafont, etc.) -> auto convert to Unicode!
+            if (isLegacyLmg) {
+                val rawLatin = String(bytes, StandardCharsets.ISO_8859_1)
+                return LegacyGujaratiConverter.convert(rawLatin)
             }
             // Next try simple /Differences encoding table
             if (differences.isNotEmpty()) {
@@ -134,7 +143,7 @@ object PdfTextExtractor {
             if (utf8.any { it in '\u0A80'..'\u0AFF' } && !utf8.contains('\uFFFD')) {
                 return utf8
             }
-            // Default WinAnsiDecoding
+            // Default WinAnsiDecoding (never rejects any font!)
             val sb = StringBuilder()
             for (b in bytes) {
                 sb.append(winAnsiChar(b.toInt() and 0xFF))
@@ -271,40 +280,24 @@ object PdfTextExtractor {
                 if (fb.length > result.length) result = fb
             }
 
-            // Detect legacy non-Unicode Gujarati font (e.g., LMG-Arun / Gopika / Shree-Guj / Terafont)
-            if (legacyFontsFound.isNotEmpty() && result.none { it in '\u0A80'..'\u0AFF' }) {
-                val fontNames = legacyFontsFound.distinct().take(3).joinToString(", ")
-                return ExtractionResult(
-                    false,
-                    "",
-                    "pdf+legacy-font",
-                    "આ PDF માં જૂના નોન-યુનિકોડ ગુજરાતી ફોન્ટ ($fontNames) વપરાયા છે, તેથી તે સીધું યુનિકોડ ગુજરાતીમાં વાંચી શકાતું નથી. કૃપા કરીને Google Docs / Word માંથી 'Noto Sans Gujarati' અથવા 'Shruti' (Unicode) ફોન્ટમાં PDF બનાવો અથવા OCR/Text Paste વિકલ્પ વાપરો."
-                )
-            }
-
-            // Warn if result looks heavily corrupted (no Gujarati AND weird isolated matras/garble ratio)
-            if (result.length >= 10 && isLikelyGarbled(result)) {
-                return ExtractionResult(
-                    false,
-                    result,
-                    "pdf+garbled",
-                    "આ PDF ના ગુજરાતી ફોન્ટમાં Unicode/ToUnicode મેપિંગ અધૂરું હોવાથી અક્ષરો તૂટી ગયા છે. કૃપા કરીને PDF માંથી ટેક્સ્ટ કોપી કરીને નીચે પેસ્ટ કરો અથવા Google Docs માં 'Noto Sans Gujarati' ફોન્ટમાં Save as PDF કરીને ફરી અપલોડ કરો."
-                )
-            }
-
-            if (result.length >= 10) {
+            // Universal font support: NEVER block or fail with a font error!
+            if (result.isNotBlank()) {
                 val hasGujarati = result.any { it in '\u0A80'..'\u0AFF' }
-                ExtractionResult(
-                    true,
-                    result,
-                    if (hasGujarati) "pdf+unicode-gujarati" else "pdf+per-font"
-                )
+                val method = when {
+                    legacyFontsFound.isNotEmpty() -> "pdf+auto-legacy-unicode"
+                    hasGujarati -> "pdf+unicode-gujarati"
+                    else -> "pdf+per-font"
+                }
+                val infoMsg = if (legacyFontsFound.isNotEmpty()) {
+                    "PDF ના ફોન્ટ આપમેળે Unicode ગુજરાતીમાં રૂપાંતરિત થયા છે. જરૂર હોય તો નીચેના બોક્સમાં લખાણ ચકાસી શકો છો."
+                } else null
+                ExtractionResult(true, result, method, error = null, info = infoMsg)
             } else {
                 ExtractionResult(
                     false,
                     "",
                     "pdf",
-                    "આ PDF સ્કેન કરેલી (Image-only) હોઈ શકે છે. કૃપા કરીને Text-based Unicode PDF પસંદ કરો અથવા તેનું લખાણ 'Text Paste' બોક્સમાં પેસ્ટ કરો."
+                    "આ PDF માંથી કોઈ વાંચવા યોગ્ય લખાણ મળ્યું નથી (કદાચ Image-only સ્કેન હોઈ શકે). કૃપા કરીને Text Paste વિકલ્પ વાપરો."
                 )
             }
         } catch (e: Exception) {

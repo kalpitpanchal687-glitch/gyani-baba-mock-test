@@ -133,6 +133,7 @@
     uploadPreviewGroups: null,
     uploadExpandedGroups: {},
     uploadError: "",
+    uploadInfo: "",
     // Active Exam state
     exam: null, // { testId, folderId, title, questions, answers, currentIndex, remainingSec, totalSec, marksPerQuestion, negativeMarking, rotatedCount }
     // Last Result state
@@ -228,12 +229,14 @@
       state.uploadFileName = payload.fileName || "uploaded_file";
       state.uploadRawText = payload.text;
       state.uploadError = "";
+      state.uploadInfo = payload.info || "";
       // Auto-suggest topic name from filename if no Topic: header found
       const baseName = state.uploadFileName.replace(/\.(pdf|txt)$/i, "").replace(/[_-]+/g, " ").trim();
       const parsed = window.GyaniParser.parseTextToTopicGroups(payload.text, baseName || "નવો ટોપિક");
       state.uploadPreviewGroups = parsed;
+      state.uploadExpandedGroups = { 0: true };
       if (parsed.length === 0) {
-        state.uploadError = "ફાઇલમાંથી લખાણ મળ્યું છે, પણ 4 વિકલ્પવાળા (A/B/C/D) પ્રશ્નો આપમેળે ઓળખાયા નથી. નીચેના ટેક્સ્ટ બોક્સમાં ફોર્મેટ સુધારીને ફરી 'ટેસ્ટ બનાવો' દબાવો.";
+        state.uploadInfo = state.uploadInfo || "ફાઇલમાંથી લખાણ સફળતાપૂર્વક લોડ થયું છે! નીચેના ટેક્સ્ટ બોક્સમાં ફોર્મેટ ચકાસીને 'પ્રશ્નો ચકાસો' દબાવો.";
       } else {
         const totalQ = parsed.reduce((acc, g) => acc + g.questions.length, 0);
         showToast(`સફળ! ${parsed.length} ટોપિક અને ${totalQ} પ્રશ્નો મળ્યા.`);
@@ -241,9 +244,10 @@
     } else {
       state.uploadFileName = payload.fileName || "";
       state.uploadRawText = "";
+      state.uploadInfo = "";
       state.uploadError = (payload && payload.error) || "ફાઇલ વાંચી શકાઈ નથી.";
       state.uploadPreviewGroups = null;
-      showToast("PDF ભાષા/ફોન્ટ ચકાસો — નીચે સૂચના વાંચો.");
+      showToast("PDF માંથી લખાણ મળ્યું નથી.");
     }
     render();
   };
@@ -906,6 +910,12 @@
           </div>
           ${state.uploadFileName ? `<div class="meta-chip green" style="margin-top:10px;">📎 ${esc(state.uploadFileName)}</div>` : ""}
         </div>
+
+        ${state.uploadInfo ? `
+          <div class="card" style="background:#EFF6FF;border-color:#93C5FD;color:#1E40AF;font-size:13px;">
+            ℹ️ ${esc(state.uploadInfo)}
+          </div>
+        ` : ""}
 
         ${state.uploadError ? `
           <div class="card" style="background:var(--danger-bg);border-color:#FCA5A5;color:var(--danger-text);font-size:13px;">
@@ -1584,6 +1594,7 @@
         state.uploadRawText = window.GYANI_SAMPLE_UPLOAD_TEXT;
         state.uploadFileName = "sample_gujarati_topics.txt";
         state.uploadError = "";
+        state.uploadInfo = "";
         state.uploadExpandedGroups = { 0: true };
         state.uploadPreviewGroups = window.GyaniParser.parseTextToTopicGroups(state.uploadRawText, "સર્વનામ");
         showToast("નમૂના પ્રશ્નો લોડ થયા!");
